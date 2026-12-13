@@ -154,13 +154,27 @@ func writeJSON(w http.ResponseWriter, v any) {
 // errBadDrill is returned when a saved drill position cannot be parsed.
 var errBadDrill = fmt.Errorf("this drill position is invalid; re-analyse the player to rebuild drills")
 
+// fail answers 502 when err is an unreachableError and 400 otherwise.
 func fail(w http.ResponseWriter, err error) {
+	code := http.StatusBadRequest
+	if errors.As(err, new(unreachableError)) {
+		code = http.StatusBadGateway
+	}
+	failStatus(w, code, err)
+}
+
+// failStatus writes err as a JSON error response with the given status code.
+func failStatus(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
+	w.WriteHeader(code)
 	if err := json.NewEncoder(w).Encode(map[string]string{"error": err.Error()}); err != nil {
 		log.Printf("fail: %v", err)
 	}
 }
+
+// unreachableError marks a failure to reach Chess.com, Lichess, or the model service.
+type unreachableError struct{ error }
+
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	return json.NewDecoder(r.Body).Decode(v)
@@ -301,6 +315,7 @@ func (a *app) board(message string) boardResponse {
 }
 
 // begin runs fn in the background as the only job. Callers must hold a.mu.
+// It fails only when another job is running.
 // When fn stops because ctx was cancelled, its error must wrap ctx.Err().
 func (a *app) begin(message string, fn func(ctx context.Context) error) error {
 	if a.job.Busy {
@@ -486,7 +501,7 @@ func (a *app) handler() http.Handler {
 			return
 		}
 		if busy {
-			fail(w, fmt.Errorf("wait for analysis to finish"))
+			failStatus(w, http.StatusConflict, fmt.Errorf("wait for analysis to finish"))
 			return
 		}
 		if in.Mode == "drill" && in.Index >= 0 && in.Index < len(p.Puzzles) {
@@ -537,7 +552,7 @@ func (a *app) handler() http.Handler {
 			return a.learn(ctx, in.Site, in.Username, in.Accounts, in.Limit, in.Filename, in.Content)
 		})
 		if err != nil {
-			fail(w, err)
+			failStatus(w, http.StatusConflict, err)
 			return
 		}
 		writeJSON(w, map[string]bool{"started": true})
@@ -581,7 +596,7 @@ func (a *app) handler() http.Handler {
 			return nil
 		})
 		if err != nil {
-			fail(w, err)
+			failStatus(w, http.StatusConflict, err)
 			return
 		}
 		writeJSON(w, map[string]bool{"started": true})
@@ -616,10 +631,14 @@ func (a *app) handler() http.Handler {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.job.Busy {
-			fail(w, fmt.Errorf("wait for analysis to finish"))
+			failStatus(w, http.StatusConflict, fmt.Errorf("wait for analysis to finish"))
 			return
 		}
 		data, err := os.ReadFile(profilePath(a.dir, in.Site, in.Username))
+		if errors.Is(err, os.ErrNotExist) {
+			failStatus(w, http.StatusNotFound, fmt.Errorf("saved player not found"))
+			return
+		}
 		if err != nil {
 			fail(w, fmt.Errorf("saved player not found"))
 			return
@@ -653,13 +672,13 @@ func (a *app) handler() http.Handler {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.job.Busy {
-			fail(w, fmt.Errorf("wait for analysis to finish"))
+			failStatus(w, http.StatusConflict, fmt.Errorf("wait for analysis to finish"))
 			return
 		}
 		lichess := in.Site == "lichess"
 		err := os.Remove(profilePath(a.dir, in.Site, in.Username))
 		if errors.Is(err, os.ErrNotExist) {
-			http.Error(w, "saved player not found", http.StatusNotFound)
+			failStatus(w, http.StatusNotFound, fmt.Errorf("saved player not found"))
 			return
 		}
 		if err != nil {
@@ -743,7 +762,7 @@ func (a *app) handler() http.Handler {
 			return
 		}
 		if busy {
-			fail(w, fmt.Errorf("wait for analysis to finish"))
+			failStatus(w, http.StatusConflict, fmt.Errorf("wait for analysis to finish"))
 			return
 		}
 		facts, err := positionAdvice(p, g.Position(), a)
@@ -781,7 +800,7 @@ func (a *app) handler() http.Handler {
 			return
 		}
 		if a.job.Busy {
-			fail(w, fmt.Errorf("wait for analysis to finish"))
+			failStatus(w, http.StatusConflict, fmt.Errorf("wait for analysis to finish"))
 			return
 		}
 		if in.Reset {
