@@ -317,6 +317,9 @@ func TestStateJSONKeys(t *testing.T) {
 	}
 	expectKeys(t, "profile", profile, "analysed_moves", "games", "notes", "openings", "puzzle_count", "record", "username")
 }
+
+// TestStateEngineRelease also covers #157: an install from an older
+// stockfishTag reports an update until the engine is installed again.
 func TestStateEngineRelease(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -345,6 +348,16 @@ func TestStateEngineRelease(t *testing.T) {
 				t.Fatalf("/api/state = %d %s, want release %q and pinned %q", code, data, tc.want, stockfishTag)
 			}
 		})
+	}
+	path, err := installArchive(t, ".zip", zipArchive("stockfish/stockfish-test", "engine"))
+	if err != nil || !strings.EqualFold(path, installed) {
+		t.Fatalf("install = %q, %v, want %q", path, err, installed)
+	}
+	a.settings.Engine = installed
+	code, data := request(t, a, "GET", "/api/state", nil)
+	var got stateResponse
+	if err := json.Unmarshal(data, &got); code != 200 || err != nil || got.EngineRelease != stockfishTag {
+		t.Fatalf("/api/state after reinstall = %d %s, want release %q", code, data, stockfishTag)
 	}
 }
 func TestDrillWrongCorrectReveal(t *testing.T) {
