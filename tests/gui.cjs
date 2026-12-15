@@ -22,6 +22,20 @@ const path = require('node:path');
   await page.goto(process.env.STOCKLLAMA_URL || 'http://127.0.0.1:8765');
   originalSettings = await page.evaluate(() => fetch('/api/settings', {headers:{'X-StockLlama':document.querySelector('meta[name=session]').content}}).then(r=>r.json()));
   await page.waitForFunction(() => document.querySelector('#engineNote').textContent.includes('Stockfish ready'));
+  // Skip link and landmarks: the first Tab reaches the skip link, Enter moves focus to main (#246).
+  const skip = page.locator('.skip-link');
+  assert.equal(await skip.evaluate(e => e.getBoundingClientRect().bottom <= 0), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.classList.contains('skip-link')), true);
+  await page.waitForFunction(() => document.querySelector('.skip-link').getBoundingClientRect().top >= 0);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.id === 'main');
+  assert.equal(await page.locator('aside').getAttribute('aria-label'), 'Coach and notes');
+  for (const [panel, heading] of [['[aria-labelledby=notesTitle]', 'notesTitle'], ['#coachPanel', 'coachTitle']]) {
+   assert.equal(await page.locator(panel).getAttribute('aria-labelledby'), heading);
+   assert((await page.locator('#' + heading).textContent()).trim().length > 0);
+  }
+  for (const view of ['#home', '#room']) assert.equal(await page.locator(view + ' h1').count(), 1);
   // An older installed release shows the update note and the Update label; a matching or empty one keeps today's text.
   for (const [release, note, label] of [['sf_17', 'Stockfish update available (sf_17 → sf_18). Open Settings to install it.', 'Update Stockfish'], ['sf_18', 'Stockfish ready', 'Install Stockfish'], ['', 'Stockfish ready', 'Install Stockfish']]) {
    await page.route('**/api/state', async route => { const r = await route.fetch(); return route.fulfill({response:r, json:{...await r.json(), engine_installed:true, engine_release:release, engine_release_pinned:'sf_18'}}); });
