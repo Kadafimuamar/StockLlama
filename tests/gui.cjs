@@ -18,10 +18,23 @@ const path = require('node:path');
   // Chrome reports every CSP violation (such as a blocked inline style) as a console message.
   const cspViolations = [];
   page.on('console', m => { if (m.text().includes('Content Security Policy')) cspViolations.push(m.text()); });
+  // An automated accessibility guard (#284). The CSP blocks addScriptTag, so the axe source runs
+  // through page.evaluate, and a serious or critical violation fails the suite.
+  const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
+  const scanA11y = async where => {
+   await page.evaluate(axeSource);
+   const bad = await page.evaluate(async () => {
+    const r = await window.axe.run(document, { resultTypes: ['violations'] });
+    return r.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
+     .map(v => `${v.id} (${v.impact}): ${v.nodes.length} node(s), first ${v.nodes[0].target.join(' ')}`);
+   });
+   assert.deepEqual(bad, [], `${where}: serious or critical accessibility violations`);
+  };
   page.on('response', async r => { if(r.url().endsWith('/api/progress')) { try { percentages.push((await r.json()).percent); } catch {} } });
   await page.goto(process.env.STOCKLLAMA_URL || 'http://127.0.0.1:8765');
   originalSettings = await page.evaluate(() => fetch('/api/settings', {headers:{'X-StockLlama':document.querySelector('meta[name=session]').content}}).then(r=>r.json()));
   await page.waitForFunction(() => document.querySelector('#engineNote').textContent.includes('Stockfish ready'));
+  await scanA11y('home');
   // Skip link and landmarks: the first Tab reaches the skip link, Enter moves focus to main (#246).
   const skip = page.locator('.skip-link');
   assert.equal(await skip.evaluate(e => e.getBoundingClientRect().bottom <= 0), true);
@@ -48,6 +61,7 @@ const path = require('node:path');
   await page.waitForFunction(() => document.querySelector('#engineNote').textContent.includes('Stockfish ready'));
   await page.locator('#openSettings').click();
   await page.locator('#settingsDialog').waitFor({state:'visible'});
+  await scanA11y('settings dialog');
   await page.locator('#provider').selectOption('ollama');
   assert.equal(await page.locator('#useGPU').isEnabled(), true);
   await page.locator('#useGPU').uncheck();
@@ -140,6 +154,11 @@ const path = require('node:path');
   await page.locator('#room').waitFor({ state: 'visible', timeout: 120000 });
   assert.equal(await page.locator('#homeStatus').textContent(), 'Ready 100%');
   assert.equal(await page.locator('#board button').count(), 64);
+  await scanA11y('room');
+  // One focus ring for every control, drawn inside board squares so the board does not clip it (#245).
+  const ringAfterTab = async from => { await page.locator(from).focus(); await page.keyboard.press('Tab'); return page.evaluate(() => { const e = document.activeElement, s = getComputedStyle(e); return {square:e.classList.contains('square'), visible:e.matches(':focus-visible'), style:s.outlineStyle, width:s.outlineWidth, offset:s.outlineOffset}; }); };
+  assert.deepEqual(await ringAfterTab('#move'), {square:false, visible:true, style:'solid', width:'3px', offset:'2px'});
+  assert.deepEqual(await ringAfterTab('#board button >> nth=0'), {square:true, visible:true, style:'solid', width:'3px', offset:'-3px'});
   await page.locator('#closeCoach').click();
   assert.equal(await page.locator('#toggleCoach').getAttribute('aria-expanded'), 'false');
   await page.locator('#toggleCoach').click();
@@ -148,6 +167,20 @@ const path = require('node:path');
   await page.locator('[data-square=e2]').click();
   await page.locator('[data-square=e4]').click();
   await page.waitForFunction(() => document.querySelector('#workStatus').textContent.includes('learned'));
+  // The last move's from and to squares are highlighted; the highlight follows the next move and a new game clears it (#252).
+  const lastSquares = () => page.locator('#board .square.last').evaluateAll(bs => bs.map(b => b.dataset.square).sort());
+  const lastMove = () => page.evaluate(() => boardData.last_move);
+  const firstLast = await lastMove();
+  assert.deepEqual(await lastSquares(), [firstLast.slice(0,2), firstLast.slice(2,4)].sort());
+  const next = await page.evaluate(() => boardData.legal[0]);
+  await page.locator(`[data-square=${next.slice(0,2)}]`).click();
+  await page.locator(`[data-square=${next.slice(2,4)}]`).click();
+  await page.waitForFunction(m => boardData.last_move !== m && !document.body.hasAttribute('aria-busy'), firstLast);
+  const secondLast = await lastMove();
+  assert.deepEqual(await lastSquares(), [secondLast.slice(0,2), secondLast.slice(2,4)].sort());
+  await page.locator('#newGame').click();
+  await page.waitForFunction(() => boardData.last_move === '' && !document.body.hasAttribute('aria-busy'));
+  assert.deepEqual(await lastSquares(), []);
   await page.locator('#drillTab').click();
   await page.locator('#reveal').click();
   await page.waitForFunction(() => document.querySelector('#workStatus').textContent.startsWith('Engine preferred'));
@@ -172,6 +205,7 @@ const path = require('node:path');
   await page.locator('#room').waitFor({ state: 'visible', timeout: 10000 });
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await scanA11y('mobile room');
   await page.screenshot({ path: 'test-results/mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.screenshot({ path: 'test-results/workspace.png', fullPage: true });
@@ -211,7 +245,7 @@ const path = require('node:path');
   assert(percentages.every(p=>p>=0&&p<=100));
   assert.deepEqual(errors, []);
   assert.deepEqual(cspViolations, []);
-  console.log('GUI PASS: settings, secret redaction, sync and download games, site picker, linked accounts, PGN import, board moves, drills, coaching, export/import, mobile layout' + (process.env.STOCKLLAMA_LIVE_TEST === '1' ? ', live username import' : ''));
+  console.log('GUI PASS: settings, secret redaction, sync and download games, site picker, linked accounts, PGN import, board moves, last-move highlight, drills, coaching, export/import, mobile layout, accessibility' + (process.env.STOCKLLAMA_LIVE_TEST === '1' ? ', live username import' : ''));
  } catch (e) {
   // Leave something to look at when CI fails: a screenshot of where it stopped
   // and the error next to the page it happened on.
