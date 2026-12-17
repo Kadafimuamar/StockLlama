@@ -43,11 +43,8 @@ const path = require('node:path');
   await page.waitForFunction(() => document.querySelector('.skip-link').getBoundingClientRect().top >= 0);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement.id === 'main');
-  assert.equal(await page.locator('aside').getAttribute('aria-label'), 'Coach and notes');
-  for (const [panel, heading] of [['[aria-labelledby=notesTitle]', 'notesTitle'], ['#coachPanel', 'coachTitle']]) {
-   assert.equal(await page.locator(panel).getAttribute('aria-labelledby'), heading);
-   assert((await page.locator('#' + heading).textContent()).trim().length > 0);
-  }
+  assert.equal(await page.getByRole('complementary', {name:'Coach and notes', exact:true, includeHidden:true}).count(), 1);
+  for (const name of ['Player notes', 'Coach']) assert.equal(await page.getByRole('region', {name, exact:true, includeHidden:true}).count(), 1);
   for (const view of ['#home', '#room']) assert.equal(await page.locator(view + ' h1').count(), 1);
   // An older installed release shows the update note and the Update label; a matching or empty one keeps today's text.
   for (const [release, note, label] of [['sf_17', 'Stockfish update available (sf_17 → sf_18). Open Settings to install it.', 'Update Stockfish'], ['sf_18', 'Stockfish ready', 'Install Stockfish'], ['', 'Stockfish ready', 'Install Stockfish']]) {
